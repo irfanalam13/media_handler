@@ -1,0 +1,11 @@
+{
+  "name":"social-media-handler",
+  "private":true,
+  "scripts":{"dev":"next dev -H 0.0.0.0","build":"next build","start":"next start -H 0.0.0.0","lint":"next lint"},
+  "dependencies":{
+    "next":"14.2.24","react":"18.3.1","react-dom":"18.3.1","recharts":"^2.15.0"
+  },
+  "devDependencies":{
+    "@types/node":"^22","@types/react":"^18","@types/react-dom":"^18","typescript":"^5.7","tailwindcss":"^3.4","postcss":"^8","autoprefixer":"^10"
+  }
+}

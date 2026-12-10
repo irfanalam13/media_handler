@@ -1,0 +1,32 @@
+[
+  {
+    "platform": "facebook",
+    "text": "Great work!",
+    "expected_category": "positive"
+  },
+  {
+    "platform": "instagram",
+    "text": "How did you build this?",
+    "expected_category": "question"
+  },
+  {
+    "platform": "facebook",
+    "text": "Your application is not working.",
+    "expected_category": "complaint"
+  },
+  {
+    "platform": "linkedin",
+    "text": "Please contact me about your services.",
+    "expected_category": "business_opportunity"
+  },
+  {
+    "platform": "x",
+    "text": "Buy followers here!",
+    "expected_category": "spam"
+  },
+  {
+    "platform": "youtube",
+    "text": "I disagree with this information.",
+    "expected_category": "discussion"
+  }
+]

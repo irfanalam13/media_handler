@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "social-media-handler-backend"
+version = "0.1.0"
+description = "Django backend for the Social Media Handler application"
+requires-python = ">=3.12"
+dependencies = [
+    "django>=5.1,<5.3",
+    "djangorestframework>=3.15,<3.16",
+    "django-cors-headers>=4.6,<5",
+    "psycopg[binary]>=3.2,<3.3",
+    "dj-database-url>=2.3,<3",
+    "celery>=5.4,<6",
+    "redis>=5.2,<6",
+    "httpx>=0.28,<1",
+    "cryptography>=44,<52",
+    "pydantic>=2.10,<3",
+    "langgraph>=0.2,<0.3",
+    "google-generativeai>=0.8,<1",
+    "sentry-sdk>=2.19,<3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3,<9",
+    "pytest-django>=4.9,<5",
+    "ruff>=0.11,<1",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["core*", "social_agent*"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "social_agent.settings"
+python_files = ["test_*.py"]
+markers = [
+    "ai_evaluation: opt-in external Gemini evaluation on synthetic examples",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["core", "social_agent"]

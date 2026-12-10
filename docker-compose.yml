@@ -1,0 +1,91 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-social_agent}
+      POSTGRES_USER: ${POSTGRES_USER:-social_agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-only}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-social_agent}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: ./Backend_code
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-social_agent}:${POSTGRES_PASSWORD:-local-only}@db:5432/${POSTGRES_DB:-social_agent}
+    volumes:
+      - ./Backend_code:/app
+      - ./media:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build: ./Backend_code
+    command: celery -A social_agent worker -l info
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-social_agent}:${POSTGRES_PASSWORD:-local-only}@db:5432/${POSTGRES_DB:-social_agent}
+    volumes:
+      - ./Backend_code:/app
+      - ./media:/app/media
+    depends_on:
+      - api
+      - redis
+
+  beat:
+    build: ./Backend_code
+    command: celery -A social_agent beat -l info
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-social_agent}:${POSTGRES_PASSWORD:-local-only}@db:5432/${POSTGRES_DB:-social_agent}
+    volumes:
+      - ./Backend_code:/app
+    depends_on:
+      - api
+      - redis
+
+  web:
+    build: ./Frontend_code
+    environment:
+      NEXT_PUBLIC_API_URL: /api
+    volumes:
+      - ./Frontend_code:/app
+      - /app/node_modules
+    depends_on:
+      - api
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "${NGINX_PORT:-8081}:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - api
+      - web
+
+volumes:
+  postgres_data:
+
