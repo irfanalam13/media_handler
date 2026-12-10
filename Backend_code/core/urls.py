@@ -11,10 +11,10 @@ from .agent_views import (
 from .integrations.views import OAuthCallbackView, OAuthConnectView, ProviderStatusView
 from .integrations.webhooks import MetaWebhookView
 from .views import (
-    AnalyticsRecommendationsView,
-    AnalyticsReportView,
     AccountViewSet,
     AIDraftView,
+    AnalyticsRecommendationsView,
+    AnalyticsReportView,
     ContentViewSet,
     CsrfView,
     DraftViewSet,
@@ -25,6 +25,7 @@ from .views import (
     MediaViewSet,
     MetricViewSet,
     MeView,
+    serve_public_media,
 )
 
 router=DefaultRouter()
@@ -43,6 +44,7 @@ urlpatterns=[
     path("agent/actions/<int:pk>/confirm/", AgentActionView.as_view(), {"operation": "confirm"}),
     path("agent/actions/<int:pk>/cancel/", AgentActionView.as_view(), {"operation": "cancel"}),
     path("health/",HealthView.as_view()),
+    path("public/media/<int:media_id>/", serve_public_media, name="public-media"),
     path("auth/csrf/",CsrfView.as_view()),
     path("auth/login/",LoginView.as_view()),
     path("auth/logout/",LogoutView.as_view()),

@@ -26,8 +26,10 @@ The Next.js frontend lives under `Frontend_code/src/`: routes and styles are in
 - Leave `GEMINI_API_KEY` empty to keep AI drafting disabled.
 - Comment analysis is separately opt-in: set `AI_COMMENT_ANALYSIS_ENABLED=true` and configure `GEMINI_API_KEY`. Comment text and platform name are sent to Gemini for classification; author identifiers are not sent. Analysis does not publish replies or take moderation actions.
 - Social credentials are not bundled or stored by this scaffold. Official adapters stay disabled until credentials and approved permissions are configured.
-- Local media is stored in `./media` through Django's `MEDIA_ROOT`.
-- Cloudinary is not active. A future implementation should add an opt-in media backend and secrets through environment variables; do not enable it by default.
+- Media uploads are stored as private, authenticated Cloudinary assets when `CLOUDINARY_URL` is configured; without it, uploads continue to use local `MEDIA_ROOT` storage under `./media`.
+- Existing local uploads are not transferred automatically; re-upload them after configuring Cloudinary if you want those assets stored there.
+- Instagram publishing gives Meta a Cloudinary signed delivery URL for only the selected JPEG. Assets remain authenticated in Cloudinary, but anyone with the generated signed URL can fetch that image; Cloudinary delivery signatures are not time-limited by this app.
+- Configure `CLOUDINARY_URL` from Cloudinary's API environment settings in `.env` using the `cloudinary://<api_key>:<api_secret>@<cloud_name>` format. Never commit or share the value. Set `PUBLIC_MEDIA_BASE_URL` to `https://res.cloudinary.com/<cloud_name>`, using the same cloud name as `CLOUDINARY_URL`; this is Cloudinary's delivery base, not your app's URL.
 - Sentry starts only when `SENTRY_DSN` is set. Request bodies, cookies, authorization headers, and query strings are scrubbed before events are sent; tracing defaults to a 10% sample rate.
 - Browser login bootstraps the Django CSRF cookie at `/api/auth/csrf/` and sends it as `X-CSRFToken`; all session-authenticated unsafe API requests use the same CSRF protection.
 - Create the initial owner using `createsuperuser`. Login accepts that user's email regardless of the username chosen during setup.
@@ -41,7 +43,7 @@ The Next.js frontend lives under `Frontend_code/src/`: routes and styles are in
 2. Set `SOCIAL_TOKEN_ENCRYPTION_KEY` before starting the API. Restart services after changing `.env` with `docker compose up -d --force-recreate api worker beat`.
 3. Use the dashboard's **Connect** buttons. OAuth `state` is random, single-use, expires after ten minutes, and X uses PKCE. The callback queries the official provider API and stores tokens encrypted.
 4. Request only permissions approved for your developer app. Facebook Page authorization requests Page permissions; Instagram authorization requests Instagram permissions plus linked-Page access. Configure the matching Meta products and permissions in the Meta app dashboard; app review or advanced access may be required. LinkedIn scopes can be adjusted with `LINKEDIN_SCOPES`. Meta, LinkedIn, YouTube, X, and TikTok may require app review, product enablement, billing, or approved API access.
-5. LinkedIn and TikTok require HTTPS callback URLs; TikTok also requires a publicly reachable callback. Use a configured HTTPS deployment or secure development tunnel. Instagram image publishing also requires `PUBLIC_MEDIA_BASE_URL` to be publicly fetchable over HTTPS.
+5. LinkedIn and TikTok require HTTPS callback URLs; TikTok also requires a publicly reachable callback. Use a configured HTTPS deployment or secure development tunnel. Instagram image publishing requires Cloudinary storage and a matching `PUBLIC_MEDIA_BASE_URL=https://res.cloudinary.com/<cloud_name>` so Meta can fetch the signed Cloudinary image URL; `localhost` is not involved in image delivery.
 
 The dashboard offers OAuth connections for Facebook Pages, Instagram professional accounts, LinkedIn, YouTube, X, and TikTok. The API also exposes authenticated provider readiness at `GET /api/integrations/providers/`, account comment operations at `GET|POST /api/accounts/{id}/comments/`, the unified inbox at `GET /api/inbox/`, and local token removal at `POST /api/accounts/{id}/disconnect/`.
 

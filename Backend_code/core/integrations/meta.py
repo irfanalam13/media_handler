@@ -1,7 +1,8 @@
 import os
 
 from django.conf import settings
-from urllib.parse import urljoin, urlsplit
+
+from core.cloudinary_media import CloudinaryMediaError, signed_cloudinary_delivery_url
 
 from .base import (
     IntegrationError,
@@ -166,14 +167,20 @@ class MetaProvider(OAuthProvider):
                 code="unsupported_media",
             )
         public_base = os.getenv("PUBLIC_MEDIA_BASE_URL", "").strip()
-        parsed_base = urlsplit(public_base)
-        if parsed_base.scheme != "https" or not parsed_base.hostname:
+        if not media[0].cloudinary_public_id:
             raise IntegrationError(
-                "Set PUBLIC_MEDIA_BASE_URL to a publicly fetchable HTTPS URL before publishing Instagram media.",
+                "This image is stored locally. Re-upload it after configuring Cloudinary before Instagram publishing.",
+                status_code=400,
+                code="unsupported_media",
+            )
+        try:
+            image_url = signed_cloudinary_delivery_url(media[0], public_base)
+        except CloudinaryMediaError as exc:
+            raise IntegrationError(
+                str(exc),
                 status_code=503,
                 code="provider_not_configured",
-            )
-        image_url = urljoin(public_base.rstrip("/") + "/", media[0].file.url.lstrip("/"))
+            ) from exc
         headers = self.token_headers(account)
         container, _ = request_json(
             "POST",

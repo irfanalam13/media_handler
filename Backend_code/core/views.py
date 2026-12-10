@@ -3,14 +3,17 @@ import logging
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.db import transaction
 from django.db.models import Prefetch
+from django.http import FileResponse, Http404, HttpResponse
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
+from django.views.decorators.http import require_GET
 from kombu.exceptions import OperationalError
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -18,9 +21,17 @@ from rest_framework.views import APIView
 
 from .ai import PLATFORM_CAPTION_GUIDANCE, generate_draft, generate_platform_draft
 from .analytics import AnalyticsError, build_analytics_report, generate_analytics_advice
+from .cloudinary_media import (
+    CloudinaryMediaError,
+    cloudinary_is_configured,
+    delete_from_cloudinary,
+    fetch_from_cloudinary,
+    upload_to_cloudinary,
+)
 from .comment_intelligence import analysis_configuration
 from .integrations import get_provider
 from .integrations.base import IntegrationError
+from .media_urls import is_valid_public_media_token
 from .models import (
     ConnectedAccount,
     Content,
@@ -67,6 +78,38 @@ from .tasks import (
 from .throttling import AnalyticsRateThrottle, LoginRateThrottle, PublicationRateThrottle
 
 logger = logging.getLogger(__name__)
+
+
+class CloudinaryServiceUnavailable(APIException):
+    status_code = 502
+    default_detail = "Cloudinary media service is unavailable."
+    default_code = "cloudinary_unavailable"
+
+
+@require_GET
+def serve_public_media(request, media_id):
+    token = request.GET.get("token", "")
+    if not is_valid_public_media_token(media_id, token):
+        raise Http404
+
+    media = get_object_or_404(Media, pk=media_id)
+    if media.content_type.lower() not in {"image/jpeg", "image/jpg"}:
+        raise Http404
+
+    if media.cloudinary_public_id:
+        try:
+            response = HttpResponse(
+                fetch_from_cloudinary(media),
+                content_type="image/jpeg",
+            )
+        except CloudinaryMediaError as exc:
+            logger.error("cloudinary_media_fetch_failed media_id=%s", media.pk)
+            return HttpResponse(str(exc), status=502, content_type="text/plain")
+    else:
+        response = FileResponse(media.file.open("rb"), content_type="image/jpeg")
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 class LoginView(APIView):
@@ -201,9 +244,39 @@ class MediaViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return Media.objects.filter(owner=self.request.user)
     def perform_create(self, serializer):
-        media=serializer.save(owner=self.request.user)
-        media.content_type=media.file.file.content_type if hasattr(media.file.file,"content_type") else ""
-        media.save(update_fields=["content_type"])
+        uploaded_file = serializer.validated_data["file"]
+        content_type = getattr(uploaded_file, "content_type", "") or ""
+        original_filename = uploaded_file.name
+
+        if cloudinary_is_configured():
+            try:
+                asset = upload_to_cloudinary(uploaded_file)
+            except CloudinaryMediaError as exc:
+                logger.error("cloudinary_media_upload_failed owner_id=%s", self.request.user.pk)
+                raise CloudinaryServiceUnavailable(str(exc)) from exc
+            media = Media.objects.create(
+                owner=self.request.user,
+                original_filename=original_filename,
+                content_type=content_type,
+                cloudinary_public_id=asset["public_id"],
+                cloudinary_resource_type=asset["resource_type"],
+                cloudinary_format=asset["format"],
+            )
+        else:
+            media = serializer.save(
+                owner=self.request.user,
+                original_filename=original_filename,
+                content_type=content_type,
+            )
+        serializer.instance = media
+    def perform_destroy(self, instance):
+        if instance.cloudinary_public_id:
+            try:
+                delete_from_cloudinary(instance)
+            except CloudinaryMediaError as exc:
+                logger.error("cloudinary_media_delete_failed media_id=%s", instance.pk)
+                raise CloudinaryServiceUnavailable(str(exc)) from exc
+        instance.delete()
 
 class DraftViewSet(viewsets.ModelViewSet):
     serializer_class=DraftSerializer
@@ -230,7 +303,7 @@ class DraftViewSet(viewsets.ModelViewSet):
         serializer = PublishRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
-            draft = self.get_queryset().select_for_update().get(pk=pk)
+            draft = self.get_queryset().select_for_update(of=("self",)).get(pk=pk)
             result, response_status = queue_draft_publication(
                 draft,
                 confirm_not_published=serializer.validated_data["confirm_not_published"],
@@ -239,7 +312,7 @@ class DraftViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def schedule(self, request, pk=None):
         with transaction.atomic():
-            draft = self.get_queryset().select_for_update().get(pk=pk)
+            draft = self.get_queryset().select_for_update(of=("self",)).get(pk=pk)
             if draft.status in {"published", "publishing"}:
                 return Response(
                     {"detail": f"A {draft.status} post cannot be scheduled."},
@@ -267,14 +340,16 @@ class DraftViewSet(viewsets.ModelViewSet):
         return Response(DraftSerializer(draft,context={"request":request}).data)
     def perform_update(self, serializer):
         with transaction.atomic():
-            draft = self.get_queryset().select_for_update().get(pk=serializer.instance.pk)
+            draft = self.get_queryset().select_for_update(of=("self",)).get(
+                pk=serializer.instance.pk
+            )
             if draft.status == "publishing":
                 raise ValidationError({"detail": "A post cannot be edited while publication is in progress."})
             serializer.instance = draft
             serializer.save()
     def perform_destroy(self, instance):
         with transaction.atomic():
-            draft = self.get_queryset().select_for_update().get(pk=instance.pk)
+            draft = self.get_queryset().select_for_update(of=("self",)).get(pk=instance.pk)
             if draft.status == "publishing":
                 raise ValidationError({"detail": "A post cannot be deleted while publication is in progress."})
             draft.delete()

@@ -39,10 +39,16 @@ class AccountSerializer(serializers.ModelSerializer):
         return account.provider_data.get("webhook_status", "polling_only")
 
 class MediaSerializer(serializers.ModelSerializer):
+    file = serializers.FileField(required=True)
+    filename = serializers.SerializerMethodField()
+
     class Meta:
         model = Media
-        fields = ["id","file","content_type","created_at"]
-        read_only_fields = ["owner","created_at"]
+        fields = ["id", "file", "filename", "content_type", "created_at"]
+        read_only_fields = ["owner", "filename", "created_at"]
+
+    def get_filename(self, media):
+        return media.original_filename or (media.file.name or "").rsplit("/", 1)[-1]
 
 class DraftSerializer(serializers.ModelSerializer):
     account_name = serializers.CharField(source="account.display_name", read_only=True)

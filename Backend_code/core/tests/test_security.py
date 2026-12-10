@@ -1,16 +1,24 @@
 import os
 import subprocess
 import sys
+import tempfile
+import time
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient, APITestCase
 
-from core.models import ConnectedAccount, Content, Draft, PublishingAttempt
+from core.media_urls import (
+    PUBLIC_MEDIA_MAX_AGE_SECONDS,
+    signed_public_media_path,
+)
+from core.models import ConnectedAccount, Content, Draft, Media, PublishingAttempt
 from core.tasks import publish_one
 
 
@@ -82,6 +90,131 @@ class AuthenticationTests(APITestCase):
     def test_sentry_exception_test_route_is_not_exposed(self):
         response=self.client.get("/sentry-debug/")
         self.assertEqual(response.status_code,404)
+
+class PublicMediaTests(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username="media-owner",
+            email="media-owner@example.com",
+            password="Strong-Local-Password-1!",
+        )
+
+    def test_public_media_requires_a_valid_unexpired_signature_and_jpeg(self):
+        with tempfile.TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                media = Media.objects.create(
+                    owner=self.owner,
+                    file=SimpleUploadedFile(
+                        "selected.jpg",
+                        b"image bytes",
+                        content_type="image/jpeg",
+                    ),
+                    content_type="image/jpeg",
+                )
+                anonymous_client = APIClient()
+                signed_url = signed_public_media_path(media.pk)
+                response = anonymous_client.get(signed_url)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response["Content-Type"], "image/jpeg")
+                self.assertEqual(b"".join(response.streaming_content), b"image bytes")
+
+                token = signed_url.split("token=", 1)[1]
+                tampered_url = f"{signed_url[:-len(token)]}{token}x"
+                self.assertEqual(anonymous_client.get(tampered_url).status_code, 404)
+
+                with patch(
+                    "django.core.signing.time.time",
+                    return_value=time.time() - PUBLIC_MEDIA_MAX_AGE_SECONDS - 1,
+                ):
+                    expired_url = signed_public_media_path(media.pk)
+                self.assertEqual(anonymous_client.get(expired_url).status_code, 404)
+
+                non_image = Media.objects.create(
+                    owner=self.owner,
+                    file=SimpleUploadedFile(
+                        "private.txt",
+                        b"private",
+                        content_type="text/plain",
+                    ),
+                    content_type="text/plain",
+                )
+                self.assertEqual(
+                    anonymous_client.get(signed_public_media_path(non_image.pk)).status_code,
+                    404,
+                )
+
+    def test_cloudinary_upload_stores_private_asset_metadata(self):
+        self.client.force_login(self.owner)
+        uploaded_file = SimpleUploadedFile(
+            "selected.jpg",
+            b"image bytes",
+            content_type="image/jpeg",
+        )
+        with (
+            patch("core.views.cloudinary_is_configured", return_value=True),
+            patch(
+                "core.views.upload_to_cloudinary",
+                return_value={
+                    "public_id": "social_media_handler/random-id",
+                    "resource_type": "image",
+                    "format": "jpg",
+                },
+            ),
+        ):
+            response = self.client.post(
+                "/api/media/",
+                {"file": uploaded_file},
+                format="multipart",
+            )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["filename"], "selected.jpg")
+        media = Media.objects.get(pk=response.data["id"])
+        self.assertFalse(media.file.name)
+        self.assertEqual(media.cloudinary_public_id, "social_media_handler/random-id")
+        self.assertEqual(media.cloudinary_resource_type, "image")
+        self.assertEqual(media.cloudinary_format, "jpg")
+
+    def test_media_upload_without_cloudinary_keeps_local_storage(self):
+        self.client.force_login(self.owner)
+        with tempfile.TemporaryDirectory() as media_root:
+            with (
+                override_settings(MEDIA_ROOT=media_root),
+                patch("core.views.cloudinary_is_configured", return_value=False),
+            ):
+                response = self.client.post(
+                    "/api/media/",
+                    {
+                        "file": SimpleUploadedFile(
+                            "local.jpg",
+                            b"image bytes",
+                            content_type="image/jpeg",
+                        )
+                    },
+                    format="multipart",
+                )
+
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(response.data["filename"], "local.jpg")
+                media = Media.objects.get(pk=response.data["id"])
+                self.assertTrue(media.file.storage.exists(media.file.name))
+
+    def test_signed_media_endpoint_fetches_private_cloudinary_assets(self):
+        media = Media.objects.create(
+            owner=self.owner,
+            original_filename="selected.jpg",
+            content_type="image/jpeg",
+            cloudinary_public_id="social_media_handler/random-id",
+            cloudinary_resource_type="image",
+            cloudinary_format="jpg",
+        )
+        with patch("core.views.fetch_from_cloudinary", return_value=b"image bytes") as fetch:
+            response = APIClient().get(signed_public_media_path(media.pk))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"image bytes")
+        fetch.assert_called_once_with(media)
+
 
 class DraftTests(APITestCase):
     def setUp(self):

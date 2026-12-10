@@ -14,9 +14,9 @@ from rest_framework.test import APIClient
 
 from core.integrations.base import IntegrationError, OAuthProvider, OAuthTokens, ProviderAccount
 from core.integrations.meta import FacebookProvider, InstagramProvider
-from core.integrations.x import XProvider
 from core.integrations.views import _consume_state
-from core.models import ConnectedAccount, OAuthState
+from core.integrations.x import XProvider
+from core.models import ConnectedAccount, Draft, Media, OAuthState
 
 
 class OAuthIntegrationTests(TestCase):
@@ -36,6 +36,53 @@ class OAuthIntegrationTests(TestCase):
         self.assertNotIn("instagram_basic", facebook_scopes)
         self.assertIn("instagram_content_publish", instagram_scopes)
         self.assertNotIn("pages_manage_posts", instagram_scopes)
+
+    def test_instagram_publish_uses_a_signed_media_url(self):
+        account = ConnectedAccount.objects.create(
+            owner=self.owner,
+            platform="instagram",
+            external_account_id="instagram-123",
+            display_name="Owner Instagram",
+            configured=True,
+        )
+        media = Media.objects.create(
+            owner=self.owner,
+            original_filename="image.jpg",
+            content_type="image/jpeg",
+            cloudinary_public_id="social_media_handler/random-id",
+            cloudinary_resource_type="image",
+            cloudinary_format="jpg",
+        )
+        draft = Draft.objects.create(owner=self.owner, account=account, text="Caption")
+        draft.media.add(media)
+        provider = InstagramProvider()
+
+        with (
+            patch.dict(
+                os.environ,
+                {"PUBLIC_MEDIA_BASE_URL": "https://res.cloudinary.com/test-cloud"},
+            ),
+            patch.object(provider, "token_headers", return_value={"Authorization": "Bearer token"}),
+            patch(
+                "core.integrations.meta.signed_cloudinary_delivery_url",
+                return_value="https://res.cloudinary.com/test-cloud/image/authenticated/s--signature--/v1/social_media_handler/random-id.jpg",
+            ) as signed_url,
+            patch(
+                "core.integrations.meta.request_json",
+                side_effect=[({"id": "container-123"}, None), ({"id": "post-123"}, None)],
+            ) as request,
+        ):
+            provider.publish(account, draft)
+
+        image_url = request.call_args_list[0].kwargs["data"]["image_url"]
+        self.assertEqual(
+            image_url,
+            "https://res.cloudinary.com/test-cloud/image/authenticated/s--signature--/v1/social_media_handler/random-id.jpg",
+        )
+        signed_url.assert_called_once_with(
+            media,
+            "https://res.cloudinary.com/test-cloud",
+        )
 
     def test_oauth_start_uses_pkce_and_stores_only_state_hash(self):
         with override_settings(SOCIAL_TOKEN_ENCRYPTION_KEY=self.encryption_key):

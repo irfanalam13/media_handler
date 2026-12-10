@@ -8,7 +8,7 @@ type ProviderStatus={platform:string;name:string;available:boolean;detail:string
 type SocialComment={id:string;text:string;author:string;created_at:string|null;metrics?:Record<string,number>};
 type PublishingAttempt={id:number;attempt_number:number;status:"queued"|"publishing"|"succeeded"|"failed"|"unknown";error_code:string;message:string;external_post_id:string;safe_to_retry:boolean};
 type Draft={id:number;content:number|null;account:number;account_name:string;platform:string;text:string;media:number[];status:string;scheduled_for:string|null;external_post_id:string;latest_attempt:PublishingAttempt|null};
-type MediaAsset={id:number;file:string;content_type:string;created_at:string};
+type MediaAsset={id:number;file:string|null;filename:string;content_type:string;created_at:string};
 type ContentPublishResult={content_id:number;queued_count:number;variants:{draft_id:number;status:string;queued:boolean;detail:string;code?:string;task_id?:string}[]};
 type AnalyticsAccount={account_id:number;account_name:string;platform:string;sample_count:number;latest_collected_at:string|null;metrics:Record<string,number>;changes:Record<string,number>;evidence_keys:Record<string,string>;history:{collected_at:string;metrics:Record<string,number>}[]};
 type AnalyticsEvidence={account_id:number;account:string;platform:string;metric:string;value:number;period_days?:number};
@@ -692,14 +692,14 @@ export default function Home(){
       <div className="mt-3 rounded-lg bg-slate-50 p-3">
        <p className="text-xs font-medium text-slate-600">{account.platform} preview</p>
        <p className="mt-2 whitespace-pre-wrap text-sm">{caption||"Your platform caption preview appears here."}</p>
-       {selectedMedia.length>0&&<p className="mt-2 text-xs text-slate-500">Media: {mediaAssets.filter(asset=>selectedMedia.includes(asset.id)).map(asset=>asset.file.split("/").pop()).join(", ")}</p>}
+       {selectedMedia.length>0&&<p className="mt-2 text-xs text-slate-500">Media: {mediaAssets.filter(asset=>selectedMedia.includes(asset.id)).map(asset=>asset.filename||asset.file?.split("/").pop()||"Uploaded media").join(", ")}</p>}
       </div>
       <fieldset className="mt-3">
        <legend className="text-sm font-medium">Media for this version</legend>
        {mediaAssets.length===0?<p className="mt-1 text-xs text-slate-500">Upload an image or video to select it here.</p>
         :<div className="mt-2 grid gap-2 sm:grid-cols-2">{mediaAssets.map(asset=><label key={asset.id} className="flex items-center gap-2 rounded border bg-white p-2 text-xs">
          <input type="checkbox" checked={selectedMedia.includes(asset.id)} onChange={e=>{setCrossPostMedia(previous=>({...previous,[id]:e.target.checked?[...selectedMedia,asset.id]:selectedMedia.filter(mediaId=>mediaId!==asset.id)}));setCrossPostReviewed(previous=>({...previous,[id]:false}));}}/>
-         <span className="min-w-0 truncate">{asset.file.split("/").pop()} <span className="text-slate-500">· {asset.content_type||"unknown type"}</span></span>
+         <span className="min-w-0 truncate">{asset.filename||asset.file?.split("/").pop()||"Uploaded media"} <span className="text-slate-500">· {asset.content_type||"unknown type"}</span></span>
         </label>)}</div>}
       </fieldset>
       <label className="mt-3 block text-sm">Schedule this version (optional)
