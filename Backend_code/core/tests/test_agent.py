@@ -402,7 +402,7 @@ class AgentConversationApiTests(APITestCase):
             arguments={"draft_id": post.id},
         )
 
-        with patch("core.publication.publish_one.apply_async") as publish:
+        with patch("social_apps.publishing.services.publish_one.apply_async") as publish:
             publish.return_value = SimpleNamespace(id="task-123")
             refused = self.client.post(
                 f"/api/agent/actions/{action.id}/confirm/",

@@ -26,6 +26,18 @@ INSTALLED_APPS = [
     "django.contrib.admin", "django.contrib.auth", "django.contrib.contenttypes",
     "django.contrib.sessions", "django.contrib.messages", "django.contrib.staticfiles",
     "rest_framework", "corsheaders", "core",
+    "social_apps.accounts.apps.AccountsConfig",
+    "social_apps.publishing.apps.PublishingConfig",
+    "social_apps.media_library.apps.MediaLibraryConfig",
+    "social_apps.inbox.apps.InboxConfig",
+    "social_apps.analytics.apps.AnalyticsConfig",
+    "social_apps.agent.apps.AgentConfig",
+    "platforms.facebook.apps.FacebookConfig",
+    "platforms.instagram.apps.InstagramConfig",
+    "platforms.linkedin.apps.LinkedinConfig",
+    "platforms.youtube.apps.YoutubeConfig",
+    "platforms.x.apps.XConfig",
+    "platforms.tiktok.apps.TiktokConfig",
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware", "corsheaders.middleware.CorsMiddleware",

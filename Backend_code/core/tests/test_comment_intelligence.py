@@ -17,7 +17,6 @@ from core.comment_intelligence import (
 from core.models import ConnectedAccount, SocialInteraction
 from core.tasks import analyze_pending_interactions
 
-
 VALID_ANALYSIS = {
     "category": "question",
     "sentiment": "neutral",
@@ -125,7 +124,7 @@ class CommentAnalysisTaskTests(TestCase):
                 clear=False,
             ),
             patch(
-                "core.comment_intelligence.classify_interaction",
+                "social_apps.inbox.analysis.classify_interaction",
                 return_value=(result, "gemini-test"),
             ) as classify,
         ):
@@ -155,7 +154,7 @@ class CommentAnalysisTaskTests(TestCase):
                 clear=False,
             ),
             patch(
-                "core.comment_intelligence.classify_interaction",
+                "social_apps.inbox.analysis.classify_interaction",
                 side_effect=CommentAnalysisError(
                     "The AI provider returned an invalid classification.",
                     code="invalid_analysis",

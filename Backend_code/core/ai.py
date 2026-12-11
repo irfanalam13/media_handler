@@ -1,4 +1,7 @@
+import logging
 import os
+
+logger = logging.getLogger(__name__)
 
 PLATFORM_CAPTION_GUIDANCE = {
     "facebook": (
@@ -36,18 +39,34 @@ def generate_draft(prompt: str) -> dict:
     if not api_key:
         return {"available": False, "draft": "", "reason": "GEMINI_API_KEY is not configured."}
     try:
-        import google.generativeai as genai
-        genai.configure(api_key=api_key)
-        model_name = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
-        response = genai.GenerativeModel(model_name).generate_content(
-            f"Write an original social media draft. Return only the post copy:\n\n{prompt}"
+        from google import genai
+
+        model_name = os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.6-flash"
+        if model_name in {"gemini-2.0-flash", "gemini-2.0-flash-001"}:
+            logger.warning(
+                "Configured Gemini model %s is retired; using gemini-3.6-flash for drafts",
+                model_name,
+            )
+            model_name = "gemini-3.6-flash"
+        client = genai.Client(api_key=api_key)
+        response = client.interactions.create(
+            model=model_name,
+            input=f"Write an original social media draft. Return only the post copy:\n\n{prompt}",
         )
-        text = getattr(response, "text", "").strip()
+        text = (getattr(response, "output_text", "") or "").strip()
         if not text:
             return {"available": False, "draft": "", "reason": "Gemini returned no text."}
         return {"available": True, "draft": text, "reason": "Generated content is a draft only."}
     except Exception as exc:
-        return {"available": False, "draft": "", "reason": f"Gemini unavailable: {type(exc).__name__}"}
+        logger.warning("Gemini draft generation failed (%s)", type(exc).__name__)
+        return {
+            "available": False,
+            "draft": "",
+            "reason": (
+                f"Gemini unavailable: {type(exc).__name__}. "
+                "Check GEMINI_MODEL and the Gemini API key."
+            ),
+        }
 
 
 def generate_platform_draft(prompt: str, platform: str) -> dict:

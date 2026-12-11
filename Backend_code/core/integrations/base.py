@@ -214,12 +214,37 @@ class OAuthProvider:
             code="capability_unavailable",
         )
 
+    def publishing_capabilities(self):
+        return [
+            {
+                "format": "feed",
+                "label": "Feed post",
+                "media_types": [],
+                "media_required": False,
+                "max_media": 0,
+                "detail": "Text-only feed publishing.",
+            }
+        ]
+
     def list_comments(self, account, post_id):
         raise IntegrationError(
             f"Comment retrieval is not available for {self.display_name}.",
             status_code=501,
             code="capability_unavailable",
         )
+
+    def list_posts_page(self, account, cursor=None):
+        raise IntegrationError(
+            f"Post discovery is not available for {self.display_name}.",
+            status_code=501,
+            code="capability_unavailable",
+        )
+
+    def list_comments_page(self, account, post_id, cursor=None):
+        return {
+            "results": self.list_comments(account, post_id),
+            "next_cursor": None,
+        }
 
     def reply_to_comment(self, account, post_id, comment_id, message):
         raise IntegrationError(

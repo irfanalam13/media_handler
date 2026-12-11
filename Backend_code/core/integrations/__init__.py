@@ -1,8 +1,9 @@
-from .linkedin import LinkedInProvider
-from .meta import FacebookProvider, InstagramProvider
-from .tiktok import TikTokProvider
-from .x import XProvider
-from .youtube import YouTubeProvider
+from platforms.facebook.providers import FacebookProvider
+from platforms.instagram.providers import InstagramProvider
+from platforms.linkedin.providers import LinkedInProvider
+from platforms.tiktok.providers import TikTokProvider
+from platforms.x.providers import XProvider
+from platforms.youtube.providers import YouTubeProvider
 
 PROVIDERS = {
     "facebook": FacebookProvider,

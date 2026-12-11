@@ -10,7 +10,7 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from core.analytics import AnalyticsError, build_analytics_report, generate_analytics_advice
-from core.models import ConnectedAccount, MetricSnapshot
+from core.models import ConnectedAccount, MetricSnapshot, SocialPost
 
 
 class AnalyticsReportTests(TestCase):
@@ -90,6 +90,66 @@ class AnalyticsReportTests(TestCase):
         self.assertEqual(report["accounts"][0]["metrics"], {"audience_count": 100})
         self.assertEqual(report["accounts"][0]["changes"], {})
 
+    def test_report_filters_view_history_by_period_and_exposes_lifetime_post_evidence(self):
+        today = timezone.localdate()
+        post = SocialPost.objects.create(
+            account=self.account,
+            external_id="post-1",
+            title="Analytics post",
+            permalink="https://example.com/post-1",
+        )
+        MetricSnapshot.objects.create(
+            account=self.account,
+            payload={
+                "view_analytics": {
+                    "status": "available",
+                    "source": "Provider Insights",
+                    "history": [
+                        {"date": today.isoformat(), "views": 30},
+                        {"date": (today - timedelta(days=2)).isoformat(), "views": 20},
+                        {"date": (today - timedelta(days=8)).isoformat(), "views": 900},
+                    ],
+                    "post_views": [{"post_id": post.external_id, "views": 85}],
+                    "post_status": "available",
+                }
+            },
+        )
+
+        report = build_analytics_report(self.owner, days=7)
+        account_views = report["view_analytics"]["accounts"][0]
+
+        self.assertEqual(report["accounts"][0]["sample_count"], 0)
+        self.assertEqual(account_views["total_views"], 50)
+        self.assertEqual(len(account_views["history"]), 2)
+        self.assertEqual(report["view_analytics"]["posts"][0]["views"], 85)
+        self.assertIn(
+            f"post:{self.account.id}:post-1:lifetime_views",
+            report["evidence"],
+        )
+        self.assertTrue(report["content_performance"]["available"])
+
+    def test_report_uses_provider_period_totals_when_daily_series_is_unavailable(self):
+        MetricSnapshot.objects.create(
+            account=self.account,
+            payload={
+                "view_analytics": {
+                    "status": "available",
+                    "source": "Instagram Insights: views",
+                    "history_detail": "Daily series unavailable.",
+                    "period_totals": {"1": 8, "7": 62, "30": 230, "365": 2100},
+                    "history": [],
+                    "post_views": [],
+                }
+            },
+        )
+
+        report = build_analytics_report(self.owner, days=7)
+
+        self.assertEqual(report["view_analytics"]["accounts"][0]["total_views"], 62)
+        self.assertEqual(report["view_analytics"]["accounts"][0]["history"], [])
+        self.assertEqual(report["view_analytics"]["accounts"][0]["history_detail"], "Daily series unavailable.")
+        self.assertEqual(report["accounts"][0]["sample_count"], 0)
+
     def test_ai_recommendations_must_reference_report_evidence(self):
         snapshot = MetricSnapshot.objects.create(
             account=self.account,
@@ -141,3 +201,25 @@ class AnalyticsReportApiTests(APITestCase):
         response = self.client.get("/api/analytics/report/?days=0")
 
         self.assertEqual(response.status_code, 400)
+
+    def test_report_accepts_one_day_view_period(self):
+        response = self.client.get("/api/analytics/report/?days=1")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["period_days"], 1)
+
+    @patch("social_apps.analytics.views.sync_view_analytics.delay")
+    def test_view_sync_is_queued_only_for_the_authenticated_owner(self, delay):
+        ConnectedAccount.objects.create(
+            owner=self.owner,
+            platform="instagram",
+            external_account_id="owned-ig",
+            display_name="Owner Instagram",
+            configured=True,
+        )
+        delay.return_value = SimpleNamespace(id="analytics-task-1")
+
+        response = self.client.post("/api/analytics/sync/")
+
+        self.assertEqual(response.status_code, 202)
+        delay.assert_called_once_with(self.owner.pk)

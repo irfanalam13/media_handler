@@ -151,9 +151,9 @@ class PublicMediaTests(APITestCase):
             content_type="image/jpeg",
         )
         with (
-            patch("core.views.cloudinary_is_configured", return_value=True),
+            patch("social_apps.media_library.views.cloudinary_is_configured", return_value=True),
             patch(
-                "core.views.upload_to_cloudinary",
+                "social_apps.media_library.views.upload_to_cloudinary",
                 return_value={
                     "public_id": "social_media_handler/random-id",
                     "resource_type": "image",
@@ -180,7 +180,7 @@ class PublicMediaTests(APITestCase):
         with tempfile.TemporaryDirectory() as media_root:
             with (
                 override_settings(MEDIA_ROOT=media_root),
-                patch("core.views.cloudinary_is_configured", return_value=False),
+                patch("social_apps.media_library.views.cloudinary_is_configured", return_value=False),
             ):
                 response = self.client.post(
                     "/api/media/",
@@ -208,7 +208,7 @@ class PublicMediaTests(APITestCase):
             cloudinary_resource_type="image",
             cloudinary_format="jpg",
         )
-        with patch("core.views.fetch_from_cloudinary", return_value=b"image bytes") as fetch:
+        with patch("social_apps.media_library.views.fetch_from_cloudinary", return_value=b"image bytes") as fetch:
             response = APIClient().get(signed_public_media_path(media.pk))
 
         self.assertEqual(response.status_code, 200)
@@ -223,7 +223,7 @@ class DraftTests(APITestCase):
         self.client.force_login(self.owner)
     def test_unconfigured_publish_fails_explicitly(self):
         draft=Draft.objects.create(owner=self.owner,account=self.account,text="Hello")
-        with patch("core.publication.publish_one.apply_async", return_value=SimpleNamespace(id="task-id")):
+        with patch("social_apps.publishing.services.publish_one.apply_async", return_value=SimpleNamespace(id="task-id")):
             response=self.client.post(f"/api/drafts/{draft.id}/publish/")
         self.assertEqual(response.status_code,202)
         self.assertTrue(response.data["queued"])
@@ -340,7 +340,7 @@ class DraftTests(APITestCase):
         )
 
         with patch(
-            "core.publication.publish_one.apply_async",
+            "social_apps.publishing.services.publish_one.apply_async",
             side_effect=[
                 SimpleNamespace(id="task-x"),
                 SimpleNamespace(id="task-facebook"),
@@ -400,7 +400,7 @@ class DraftTests(APITestCase):
 
     def test_caption_generation_accepts_only_supported_platform_adaptation(self):
         with patch(
-            "core.views.generate_platform_draft",
+            "social_apps.publishing.views.generate_platform_draft",
             return_value={"available":True,"draft":"Adapted caption","reason":"Draft only"},
         ) as generate_caption:
             response=self.client.post(
@@ -424,14 +424,14 @@ class DraftTests(APITestCase):
         self.account.save(update_fields=["configured"])
         draft=Draft.objects.create(owner=self.owner,account=self.account,text="Publish once")
         with patch(
-            "core.publication.publish_one.apply_async",
+            "social_apps.publishing.services.publish_one.apply_async",
             return_value=SimpleNamespace(id="task-id"),
         ):
             queued=self.client.post(f"/api/drafts/{draft.id}/publish/",{},format="json")
         self.assertEqual(queued.status_code,202)
         attempt=PublishingAttempt.objects.get(draft=draft)
         with patch(
-            "core.adapters.OfficialProviderAdapter.publish",
+            "social_apps.publishing.adapters.OfficialProviderAdapter.publish",
             return_value=SimpleNamespace(
                 success=False,
                 message="The provider timed out.",
@@ -452,7 +452,7 @@ class DraftTests(APITestCase):
         blocked=self.client.post(f"/api/drafts/{draft.id}/publish/",{},format="json")
         self.assertEqual(blocked.status_code,409)
         with patch(
-            "core.publication.publish_one.apply_async",
+            "social_apps.publishing.services.publish_one.apply_async",
             return_value=SimpleNamespace(id="retry-task"),
         ):
             confirmed=self.client.post(

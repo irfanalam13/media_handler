@@ -18,12 +18,45 @@ The API is `/api`; health is `/api/health/`.
 ## Frontend source layout
 
 The Next.js frontend lives under `Frontend_code/src/`: routes and styles are in
-`src/app/`, reusable UI belongs in `src/components/`, and API helpers live in
-`src/lib/`.
+`src/app/`; feature pages, feature-specific API clients, and feature hooks live
+under `src/features/`. Shared HTTP transport, cross-feature types, styles,
+configuration, and utilities live under `src/shared/`. `src/lib/api.ts` is a
+compatibility re-export; new code should import the transport from
+`src/shared/api/client.ts`.
+The authenticated workspace has separate App Router pages for `/dashboard`,
+`/create`, `/agent`, `/accounts`, `/posts`, `/comments`, `/analytics`, and
+`/inbox`; sign-in lives at `/login`.
+
+## Backend source layout
+
+The backend uses `manage.py startapp`-scaffolded Django apps. Shared product
+domains live in `Backend_code/social_apps/` (`accounts`, `publishing`,
+`media_library`, `inbox`, `analytics`, and `agent`). Provider implementations
+live in `Backend_code/platforms/`, with an app for each supported provider:
+Facebook, Instagram, LinkedIn, YouTube, X, and TikTok. Meta's shared OAuth,
+token exchange, and Page discovery live in `platforms/meta.py`; Facebook Page
+operations are implemented in `platforms/facebook/providers.py`, and Instagram
+professional-account operations are implemented in
+`platforms/instagram/providers.py`. The Meta app credentials remain shared,
+while OAuth callbacks and permission scopes are platform-specific.
+
+Domain model definitions, serializers, services, views, URL registrations,
+and Celery task implementations now live with their corresponding domain apps.
+`core` retains the established migration history, common integration/OAuth
+utilities, and compatibility exports. Domain models explicitly keep the
+existing `core` model labels and database table names, so this source move does
+not require table renames or fake migrations; `makemigrations --check` should
+remain clean. Existing `core.*` task names are preserved for queued and
+scheduled work, while `core.*` view, serializer, and service imports remain
+thin compatibility re-exports.
+
+Freelancer and Fiverr are marketplace workflows, not social publishing
+providers. They are not integrated or enabled; add them as marketplace-specific
+apps only after defining their API, authorization, and workflow requirements.
 
 ## Environment
 
-- Leave `GEMINI_API_KEY` empty to keep AI drafting disabled.
+- Set `GEMINI_API_KEY` in the project `.env` to enable Gemini drafting and caption adaptation; the key is read by the backend and is never sent to the browser. `GEMINI_MODEL` defaults to `gemini-3.6-flash`; replace any existing `gemini-2.0-flash` value because Google shut that model down in June 2026. Leave the key empty to disable generation. Recreate the API container after changing either setting.
 - Comment analysis is separately opt-in: set `AI_COMMENT_ANALYSIS_ENABLED=true` and configure `GEMINI_API_KEY`. Comment text and platform name are sent to Gemini for classification; author identifiers are not sent. Analysis does not publish replies or take moderation actions.
 - Social credentials are not bundled or stored by this scaffold. Official adapters stay disabled until credentials and approved permissions are configured.
 - Media uploads are stored as private, authenticated Cloudinary assets when `CLOUDINARY_URL` is configured; without it, uploads continue to use local `MEDIA_ROOT` storage under `./media`.
@@ -42,12 +75,12 @@ The Next.js frontend lives under `Frontend_code/src/`: routes and styles are in
 1. Register OAuth apps with each platform and enter the client IDs/secrets and exact callback URLs from `.env.example` in `.env`. If `NGINX_PORT` changes, update the callback and return URLs to use that same port, and register the exact callback URLs in each provider dashboard. Never put app secrets in frontend variables or source control.
 2. Set `SOCIAL_TOKEN_ENCRYPTION_KEY` before starting the API. Restart services after changing `.env` with `docker compose up -d --force-recreate api worker beat`.
 3. Use the dashboard's **Connect** buttons. OAuth `state` is random, single-use, expires after ten minutes, and X uses PKCE. The callback queries the official provider API and stores tokens encrypted.
-4. Request only permissions approved for your developer app. Facebook Page authorization requests Page permissions; Instagram authorization requests Instagram permissions plus linked-Page access. Configure the matching Meta products and permissions in the Meta app dashboard; app review or advanced access may be required. LinkedIn scopes can be adjusted with `LINKEDIN_SCOPES`. Meta, LinkedIn, YouTube, X, and TikTok may require app review, product enablement, billing, or approved API access.
-5. LinkedIn and TikTok require HTTPS callback URLs; TikTok also requires a publicly reachable callback. Use a configured HTTPS deployment or secure development tunnel. Instagram image publishing requires Cloudinary storage and a matching `PUBLIC_MEDIA_BASE_URL=https://res.cloudinary.com/<cloud_name>` so Meta can fetch the signed Cloudinary image URL; `localhost` is not involved in image delivery.
+4. Request only permissions approved for your developer app. Facebook Page authorization requests Page permissions, including `read_insights`; Instagram authorization requests Instagram permissions plus linked-Page access, including `instagram_manage_insights`. Configure the matching Meta products and permissions in the Meta app dashboard; app review or advanced access may be required, and existing Meta accounts must reconnect to grant added scopes. YouTube Analytics uses the existing `https://www.googleapis.com/auth/youtube.readonly` scope; enable the YouTube Analytics API in the Google project. LinkedIn scopes can be adjusted with `LINKEDIN_SCOPES`; member post/comment reading needs approved `r_member_social` access, for example `LINKEDIN_SCOPES=openid profile w_member_social r_member_social`, and existing accounts must reconnect after changing scopes. TikTok video discovery requests `video.list`; existing TikTok accounts must reconnect to grant it. Meta, LinkedIn, YouTube, X, and TikTok may require app review, product enablement, billing, or approved API access.
+5. LinkedIn and TikTok require HTTPS callback URLs; TikTok also requires a publicly reachable callback. Use a configured HTTPS deployment or secure development tunnel. Instagram and Facebook media publishing require Cloudinary storage and a matching `PUBLIC_MEDIA_BASE_URL=https://res.cloudinary.com/<cloud_name>` so Meta can fetch the signed media URL; `localhost` is not involved in media delivery.
 
-The dashboard offers OAuth connections for Facebook Pages, Instagram professional accounts, LinkedIn, YouTube, X, and TikTok. The API also exposes authenticated provider readiness at `GET /api/integrations/providers/`, account comment operations at `GET|POST /api/accounts/{id}/comments/`, the unified inbox at `GET /api/inbox/`, and local token removal at `POST /api/accounts/{id}/disconnect/`.
+The dashboard offers OAuth connections for Facebook Pages, Instagram professional accounts, LinkedIn, YouTube, X, and TikTok. `GET /api/publishing/capabilities/` returns the formats and media constraints implemented for each platform; the composer only offers formats reported by this endpoint. The API also exposes authenticated provider readiness at `GET /api/integrations/providers/`, account post discovery at `GET /api/accounts/{id}/posts/`, manual post/comment sync at `POST /api/accounts/{id}/sync/`, cursor-paginated comment operations at `GET|POST /api/accounts/{id}/comments/`, the unified inbox at `GET /api/inbox/`, and local token removal at `POST /api/accounts/{id}/disconnect/`.
 
-Supported operations are intentionally explicit: Facebook Page text posts, comments/replies, and Page counts; Instagram single-JPEG posts, comments/replies, and professional-account counts; LinkedIn text posts and comment operations only when the app has the required scopes; YouTube video uploads, comment threads/replies, and channel statistics; X text posts, mentions with public engagement counts, replies, and account metrics; TikTok video direct posts. TikTok defaults to `SELF_ONLY` privacy; change `TIKTOK_PRIVACY_LEVEL` only after confirming the creator's returned privacy options. LinkedIn defaults to `openid profile w_member_social`; restricted comment-reading scopes require developer approval. Unsupported media/capabilities return explicit errors rather than simulated success. Background metrics are currently limited to Meta, YouTube, and X; TikTok/LinkedIn analytics and inbox messaging are not implemented.
+Supported publishing formats are platform-specific: Facebook Pages support text/image feed posts and video Reels; Instagram professional accounts support JPEG/video feed posts, image/video Stories, and video Reels; YouTube supports video uploads, with Shorts eligibility determined by YouTube from the uploaded video's properties; TikTok supports video Direct Posts, with the short-video option using the same API; LinkedIn and X currently support text-only feed posts. Story publishing is not advertised for providers without an implemented, documented Stories API. Facebook Reels require one Cloudinary-hosted MP4; Instagram media requires one JPEG or video and Cloudinary-hosted delivery. YouTube's first caption line is the video title. TikTok defaults to `SELF_ONLY` privacy; change `TIKTOK_PRIVACY_LEVEL` only after confirming the creator's returned privacy options. LinkedIn defaults to `openid profile w_member_social`; restricted comment-reading scopes require developer approval. Unsupported formats and media are rejected by the API rather than reported as successful. Daily account-view history is available through Meta and YouTube Insights; lifetime post views are available from Instagram, YouTube, and TikTok where authorized. X and LinkedIn view analytics are not implemented.
 
 ## Unified inbox
 
@@ -55,7 +88,9 @@ The authenticated inbox stores normalized comments and X mentions in PostgreSQL.
 
 Meta Page `feed` and Instagram `comments` notifications are accepted at `GET|POST /api/webhooks/meta/`. Configure `META_WEBHOOK_VERIFY_TOKEN` and `META_APP_SECRET`, register this callback over public HTTPS in the Meta app dashboard, and enable the Page/Instagram webhook fields. OAuth requests `pages_manage_metadata` and attempts the per-account subscription; reconnect existing Meta accounts to grant the new permission. If the subscription is unavailable, the account shows **Polling only** and can retry it from the dashboard.
 
-Celery Beat polls every five minutes where supported: X mentions and comments on up to 25 recent posts published through this app for Facebook, Instagram, LinkedIn, and YouTube. Polling requires the matching provider scopes. TikTok comment retrieval is not available in this integration. YouTube push notifications cover video changes rather than comment events, so comment monitoring uses polling. Provider review, API limits, permissions, and a public HTTPS callback still apply.
+Celery Beat polls every five minutes where supported. The first sync discovers owned posts and advances provider pagination cursors in bounded batches; it then checks recent posts for new comments and continues importing older comment pages without rescanning completed history. Per-account discovery progress, per-post comment cursors, and imported posts are stored in PostgreSQL. Use **Sync now** or wait for the next scheduled cycle; the **Comments and mentions** page lists discovered posts and shows whether the history scan is complete.
+
+History is limited to content exposed to the authorized account by each provider API, its retention window, permissions, and quotas; it cannot guarantee every historical item. Facebook Pages and Instagram Professional accounts use Meta Graph API post/media and comment pagination. YouTube scans the channel uploads playlist and paginates video comment threads. LinkedIn member post/comment discovery requires approved Community Management API access and the restricted `r_member_social` scope. TikTok discovery uses the public-video list endpoint when `video.list` is granted, but TikTok comment read/reply is not implemented. X discovery can list the account's posts and paginate mentions, but X does not expose every reply thread on each post through this integration; its comments page is mention-focused. X/LinkedIn scopes, TikTok permissions, app review, and platform quotas can require reauthorization or provider approval. YouTube push notifications cover video changes rather than comment events, so comment monitoring uses polling.
 
 ## AI comment intelligence
 
@@ -67,9 +102,9 @@ The unified inbox can generate a reply draft for collected comments using the co
 
 ## Cross-platform publishing
 
-Use the cross-platform composer to select authorized accounts, then create a separate caption, media selection, and optional schedule for each account. The shared original text is only a starting point: each version must be reviewed for its platform before it can be created. **Adapt with AI** requests a platform-specific caption from Gemini when selected; hashtags are included where appropriate. Media is uploaded to the existing local media library and assigned per version, never copied to every platform automatically.
+Use the Gemini writing studio in the cross-platform composer to turn a brief into a starting draft; the result is copied into the campaign source and can also be used in the single-account composer. Select authorized accounts, then choose a format from that platform's API-backed list and create a separate caption, media selection, and optional schedule for each account. Each version has a format-specific preview and requirements and must be reviewed for its platform. **Adapt with Gemini** requests a platform-specific caption when selected. The **Create & publish now** action saves the reviewed versions and queues them through the configured official platform APIs; scheduled versions must be saved instead. Media is uploaded to the existing media library and assigned per version, never copied to every platform automatically.
 
-Current provider format limits are enforced by the official adapters: Facebook Pages, LinkedIn, and X publish text only; Instagram requires one JPEG and a publicly fetchable HTTPS media URL; YouTube and TikTok require one video. The first line of a YouTube version is its title. Each version can be scheduled independently by Celery Beat or published from the cross-post group. The dashboard records attempts and provider IDs. A failure with an uncertain provider outcome is not retried until the owner verifies that the platform did not publish it.
+The selected `content_format` is stored on each Draft, validated against the platform's capabilities when saved, and dispatched through its platform provider. The API remains authoritative even if a client submits a format not offered in the UI. YouTube Shorts and TikTok short-video options use the same video endpoint as their regular video posts; the destination platform controls how they are classified. Each version can be scheduled independently by Celery Beat or published from the cross-post group. The dashboard records attempts and provider IDs. A failure with an uncertain provider outcome is not retried until the owner verifies that the platform did not publish it.
 
 Cross-post data uses one `Content` record with account-specific `Draft` versions, existing `Media` assets, each version's `scheduled_for` field, and `PublishingAttempt` history. AI adaptation sends the original content and selected platform to Gemini only when requested. Publishing uses only the configured official platform APIs.
 
@@ -85,7 +120,9 @@ Agent endpoints: `GET|PATCH /api/agent/control/` (emergency stop), `GET /api/age
 
 ## Analytics intelligence
 
-`GET /api/analytics/report/?days=30` returns owner-scoped account snapshots, normalized audience/content counts, and changes only when at least two snapshots exist in the requested period. `POST /api/analytics/recommendations/` asks Gemini for recommendations tied to evidence keys returned by that report; the server rejects invented evidence references. Current provider integrations expose account-level metrics only. Post-level engagement, reach/impressions, and best-performing content are explicitly reported as unavailable rather than inferred.
+The Analytics page supports day, week, month, and year view windows (`days=1`, `7`, `30`, or `365`). `GET /api/analytics/report/?days=30` returns owner-scoped account snapshots, daily provider-reported view history, per-account totals for the selected window, and available lifetime post-view totals. `POST /api/analytics/sync/` queues a scoped refresh; Celery Beat also refreshes view analytics daily at 02:15 UTC. Keep both the Celery worker and Beat service running. The Facebook Page metric is `page_media_view`, Instagram uses Insights `views`, and YouTube uses daily YouTube Analytics `views`; YouTube reports can lag by up to 48 hours. Instagram and YouTube post metrics are lifetime totals, and TikTok post `view_count` is available where its API returns it. Post collection is bounded to 25 recent discovered Instagram media and up to 50 discovered YouTube/TikTok posts per refresh. Facebook post-level views, X impressions (not views), LinkedIn analytics, and unsupported/unauthorized metrics are shown as unavailable rather than treated as views.
+
+Existing Meta accounts must reconnect and grant the added insight scopes before these metrics can be collected. Instagram currently provides period totals rather than daily history for its `views` metric. YouTube data is delayed by up to 48 hours in this collector; account metrics and post counts remain separate. Availability also depends on account eligibility, provider app review/access, data retention, and API quotas. `POST /api/analytics/recommendations/` sends the available normalized history and post totals to Gemini with evidence keys; the server rejects invented evidence references, and the prompt distinguishes selected-period account views from lifetime post views.
 
 ## Production safeguards and deployment
 

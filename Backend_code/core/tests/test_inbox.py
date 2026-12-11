@@ -14,11 +14,12 @@ from rest_framework.test import APIClient
 from core.inbox import process_meta_webhook, sync_account_interactions, upsert_interaction
 from core.integrations.base import IntegrationError
 from core.models import (
+    AccountSyncState,
     ConnectedAccount,
-    Draft,
     ReplyDraft,
     ReplyPublicationAttempt,
     SocialInteraction,
+    SocialPost,
 )
 from core.tasks import recover_stalled_reply_publications
 
@@ -137,35 +138,115 @@ class InboxStorageTests(TestCase):
         self.assertEqual(interaction.post_id, "ig-post-123")
         self.assertEqual(interaction.text, "Instagram comment")
 
-    def test_scheduled_poll_imports_comments_for_recent_published_posts(self):
-        Draft.objects.create(
-            owner=self.owner,
-            account=self.account,
-            text="Published post",
-            status="published",
-            external_post_id="post-456",
-        )
+    def test_scheduled_poll_discovers_posts_and_imports_comments_idempotently(self):
         provider = type(
             "FakeProvider",
             (),
             {
-                "list_comments": lambda self, account, post_id: [
-                    {
-                        "id": "comment-456",
-                        "text": "A new comment",
-                        "author": "Reader",
-                        "created_at": "2026-12-09T12:00:00+00:00",
-                    }
-                ]
+                "list_posts_page": lambda self, account, cursor=None: {
+                    "results": [
+                        {
+                            "id": "post-456",
+                            "text": "Published post",
+                            "media_type": "text",
+                            "permalink": "https://example.com/post-456",
+                            "created_at": "2026-12-09T12:00:00+00:00",
+                        }
+                    ],
+                    "next_cursor": None,
+                },
+                "list_comments_page": lambda self, account, post_id, cursor=None: {
+                    "results": [
+                        {
+                            "id": "comment-456",
+                            "text": "A new comment",
+                            "author": "Reader",
+                            "created_at": "2026-12-09T12:00:00+00:00",
+                        }
+                    ],
+                    "next_cursor": None,
+                },
             },
         )()
-        with patch("core.inbox.get_provider", return_value=provider):
+        with patch("social_apps.inbox.services.get_provider", return_value=provider):
             self.assertEqual(sync_account_interactions(self.account), 1)
             self.assertEqual(sync_account_interactions(self.account), 0)
 
         interaction = SocialInteraction.objects.get(account=self.account)
         self.assertEqual(interaction.post_id, "post-456")
         self.assertEqual(interaction.text, "A new comment")
+        self.assertTrue(SocialPost.objects.get(account=self.account).comments_backfill_complete)
+        self.assertTrue(AccountSyncState.objects.get(account=self.account).posts_backfill_complete)
+
+    def test_post_and_comment_cursors_advance_until_history_is_complete(self):
+        provider = type(
+            "FakeProvider",
+            (),
+            {
+                "list_posts_page": Mock(
+                    side_effect=[
+                        {
+                            "results": [
+                                {
+                                    "id": "post-paged",
+                                    "text": "Older post",
+                                    "created_at": "2026-12-09T12:00:00+00:00",
+                                }
+                            ],
+                            "next_cursor": "post-page-2",
+                        },
+                        {"results": [], "next_cursor": None},
+                    ]
+                ),
+                "list_comments_page": Mock(
+                    side_effect=[
+                        {
+                            "results": [
+                                {
+                                    "id": "comment-new",
+                                    "text": "First page",
+                                    "created_at": "2026-12-09T12:00:00+00:00",
+                                }
+                            ],
+                            "next_cursor": "comment-page-2",
+                        },
+                        {
+                            "results": [
+                                {
+                                    "id": "comment-old",
+                                    "text": "Second page",
+                                    "created_at": "2026-12-08T12:00:00+00:00",
+                                }
+                            ],
+                            "next_cursor": None,
+                        },
+                    ]
+                ),
+            },
+        )()
+        with patch("social_apps.inbox.services.get_provider", return_value=provider):
+            sync_account_interactions(self.account)
+            sync_account_interactions(self.account)
+
+        self.assertEqual(len(provider.list_posts_page.call_args_list), 2)
+        self.assertEqual(
+            provider.list_posts_page.call_args_list[0].kwargs["cursor"],
+            None,
+        )
+        self.assertEqual(
+            provider.list_posts_page.call_args_list[1].kwargs["cursor"],
+            "post-page-2",
+        )
+        self.assertEqual(
+            provider.list_comments_page.call_args_list[1].kwargs["cursor"],
+            "comment-page-2",
+        )
+        self.assertEqual(
+            set(SocialInteraction.objects.values_list("external_id", flat=True)),
+            {"comment-new", "comment-old"},
+        )
+        self.assertTrue(AccountSyncState.objects.get(account=self.account).posts_backfill_complete)
+        self.assertTrue(SocialPost.objects.get(account=self.account).comments_backfill_complete)
 
 
 class InboxApiTests(TestCase):
@@ -188,6 +269,12 @@ class InboxApiTests(TestCase):
             external_id="post-456",
             post_id="post-456",
             text="Mention text",
+        )
+        self.discovered_post = SocialPost.objects.create(
+            account=self.account,
+            external_id="post-456",
+            text="Account post",
+            permalink="https://x.com/i/web/status/post-456",
         )
         self.client = APIClient()
         self.client.force_login(self.owner)
@@ -220,6 +307,29 @@ class InboxApiTests(TestCase):
         denied = self.client.post(f"/api/inbox/{other_interaction.id}/read/")
         self.assertEqual(denied.status_code, 404)
 
+    def test_discovered_posts_are_owner_scoped(self):
+        response = self.client.get(f"/api/accounts/{self.account.pk}/posts/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["results"][0]["id"], "post-456")
+        self.assertEqual(response.data["count"], 1)
+        self.assertIsNone(response.data["next_cursor"])
+
+        invalid_cursor = self.client.get(
+            f"/api/accounts/{self.account.pk}/posts/",
+            {"cursor": "-1"},
+        )
+        self.assertEqual(invalid_cursor.status_code, 400)
+
+        other = User.objects.create_user(
+            username="other-post-owner",
+            email="other-post-owner@example.com",
+            password="Strong-Local-Password-1!",
+        )
+        denied = APIClient()
+        denied.force_login(other)
+        response = denied.get(f"/api/accounts/{self.account.pk}/posts/")
+        self.assertEqual(response.status_code, 404)
+
         marked = self.client.post(f"/api/inbox/{self.interaction.id}/read/")
         self.assertEqual(marked.status_code, 200)
         self.assertTrue(marked.data["is_read"])
@@ -247,7 +357,7 @@ class InboxApiTests(TestCase):
             configured=True,
         )
         with patch(
-            "core.views.sync_social_interactions.apply_async",
+            "social_apps.inbox.views.sync_social_interactions.apply_async",
             return_value=SimpleNamespace(id="sync-task"),
         ) as apply_async:
             response = self.client.post("/api/inbox/sync/")
@@ -280,7 +390,7 @@ class InboxApiTests(TestCase):
         ):
             status = self.client.get("/api/inbox/analysis-status/")
             with patch(
-                "core.views.analyze_pending_interactions.apply_async",
+                "social_apps.inbox.views.analyze_pending_interactions.apply_async",
                 return_value=SimpleNamespace(id="analysis-task"),
             ) as apply_async:
                 queued = self.client.post("/api/inbox/analyze/")
@@ -306,7 +416,7 @@ class InboxApiTests(TestCase):
             safety_status="safe",
             safety_reason="",
         )
-        with patch("core.views.generate_reply", return_value=(generated, "test-model")):
+        with patch("social_apps.inbox.views.generate_reply", return_value=(generated, "test-model")):
             response = self.client.post(
                 f"/api/inbox/{comment.id}/reply/generate/",
                 {"language": "English"},
@@ -317,7 +427,7 @@ class InboxApiTests(TestCase):
         self.assertEqual(response.data["status"], "draft")
 
         provider = SimpleNamespace(reply_to_comment=lambda *args: "reply-789")
-        with patch("core.reply_publishing.get_provider", return_value=provider) as get_provider:
+        with patch("social_apps.inbox.publishing.get_provider", return_value=provider) as get_provider:
             premature = self.client.post(f"/api/inbox/{comment.id}/reply/publish/")
             self.assertEqual(premature.status_code, 409)
             get_provider.assert_not_called()
@@ -361,7 +471,7 @@ class InboxApiTests(TestCase):
             safety_status="sensitive",
             safety_reason="Medical topic.",
         )
-        with patch("core.views.generate_reply", return_value=(generated, "test-model")):
+        with patch("social_apps.inbox.views.generate_reply", return_value=(generated, "test-model")):
             created = self.client.post(
                 f"/api/inbox/{comment.id}/reply/generate/",
                 {},
@@ -414,7 +524,7 @@ class InboxApiTests(TestCase):
             )
         )
 
-        with patch("core.reply_publishing.get_provider", return_value=provider):
+        with patch("social_apps.inbox.publishing.get_provider", return_value=provider):
             uncertain = self.client.post(f"/api/inbox/{comment.id}/reply/publish/")
             refused = self.client.post(f"/api/inbox/{comment.id}/reply/publish/")
             retried = self.client.post(
@@ -480,7 +590,7 @@ class InboxApiTests(TestCase):
             safety_status="safe",
             safety_reason="",
         )
-        with patch("core.views.generate_reply", return_value=(generated, "test-model")):
+        with patch("social_apps.inbox.views.generate_reply", return_value=(generated, "test-model")):
             self.client.post(
                 f"/api/inbox/{comment.id}/reply/generate/",
                 {},
@@ -490,7 +600,7 @@ class InboxApiTests(TestCase):
             safety_status="sensitive",
             safety_reason="The edited response concerns a financial matter.",
         )
-        with patch("core.views.review_reply_safety", return_value=reviewed):
+        with patch("social_apps.inbox.views.review_reply_safety", return_value=reviewed):
             edited = self.client.patch(
                 f"/api/inbox/{comment.id}/reply/",
                 {"text": "Please make this financial decision immediately."},
